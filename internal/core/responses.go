@@ -174,10 +174,11 @@ type ResponsesInputElement struct {
 	// Function call fields (type="function_call")
 	CallID    string `json:"call_id,omitempty"`
 	Name      string `json:"name,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 	Arguments string `json:"arguments,omitempty"`
 
 	// Function call output fields (type="function_call_output") — CallID shared above
-	Output      string            `json:"output,omitempty"`
+	Output      any               `json:"output,omitempty"` // Can be string or array of Responses tool-output parts
 	Raw         json.RawMessage   `json:"-" swaggerignore:"true"`
 	ExtraFields UnknownJSONFields `json:"-" swaggerignore:"true"`
 }
@@ -210,6 +211,7 @@ type ResponsesOutputItem struct {
 	Status    string                 `json:"status,omitempty"`
 	CallID    string                 `json:"call_id,omitempty"`
 	Name      string                 `json:"name,omitempty"`
+	Namespace string                 `json:"namespace,omitempty"`
 	Arguments string                 `json:"arguments,omitempty"`
 	Content   []ResponsesContentItem `json:"content,omitempty"`
 	// Preserve fields belonging to newer or variant-specific output items, such

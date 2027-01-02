@@ -65,7 +65,7 @@ var responsesOnlyTextKeys = []string{"annotations", "logprobs"}
 // emits one on every output item), and strict chat providers reject it:
 // Groq answers "property 'id' is unsupported", Fireworks "Extra inputs are not
 // permitted, field: 'messages[1].id'".
-var responsesOnlyItemKeys = []string{"id"}
+var responsesOnlyItemKeys = []string{"id", "namespace"}
 
 // chatExtraFieldsFromResponsesItem copies the unknown members of a Responses
 // input item onto a chat message, dropping the Responses-only ones.
@@ -112,10 +112,14 @@ func convertResponsesContentParts(parts []any) (any, bool) {
 			if !ok {
 				return nil, false
 			}
+			// Responses carries detail flat on the part; Chat nests it under image_url.
+			if detail, ok := partMap["detail"].(string); ok && imageURL.Detail == "" {
+				imageURL.Detail = strings.TrimSpace(detail)
+			}
 			typedParts = append(typedParts, core.ContentPart{
 				Type:        "image_url",
 				ImageURL:    imageURL,
-				ExtraFields: core.UnknownJSONFieldsFromMap(rawJSONMapFromUnknownKeys(partMap, "type", "image_url")),
+				ExtraFields: core.UnknownJSONFieldsFromMap(rawJSONMapFromUnknownKeys(partMap, "type", "image_url", "detail")),
 			})
 		case "input_audio":
 			inputAudio, ok := normalizeResponsesInputAudioForChat(partMap["input_audio"])
@@ -363,6 +367,11 @@ func cloneResponsesContentPart(part core.ContentPart) core.ContentPart {
 		audio := *part.InputAudio
 		audio.ExtraFields = core.CloneUnknownJSONFields(part.InputAudio.ExtraFields)
 		cloned.InputAudio = &audio
+	}
+	if part.File != nil {
+		file := *part.File
+		file.ExtraFields = core.CloneUnknownJSONFields(part.File.ExtraFields)
+		cloned.File = &file
 	}
 	return cloned
 }

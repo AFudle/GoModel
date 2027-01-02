@@ -1,8 +1,8 @@
 ---
 title: "System One API"
-description: "Senden Sie Entscheidungs-Requests an TypeSafe System One (Jev, Kev) über GoModel – nativ weitergeleitet, mit virtuellen Modellen, Guardrails, Caching, Failover, Request-Logging und Nutzungserfassung."
+description: "Entscheidungs-Requests an TypeSafe System One (Jev, Kev) über GoModel – nativ weitergeleitet, mit virtuellen Modellen, Guardrails, Caching, Failover, Request-Logging und Nutzungserfassung, oder beantwortet von den Decision-Modellen von Gemini."
 icon: "scale"
-keywords: ["System One", "systemone", "Jev", "Kev", "TypeSafe", "Entscheidungsmodell", "decision model", "noul", "choice", "score", "OpenRouter", "Azure", "Microsoft-Decision-1"]
+keywords: ["System One", "systemone", "Jev", "Kev", "TypeSafe", "Entscheidungsmodell", "decision model", "noul", "choice", "score", "OpenRouter", "Azure", "Microsoft-Decision-1", "Gemini", "gemini-decision-1"]
 ---
 
 `POST /v1/systemone` bedient die System One API von TypeSafe: Ein Request
@@ -10,16 +10,20 @@ enthält einen `state` (den zu bewertenden Text oder Datensatz) und eine Map
 typisierter Fragen, und die Antwort ist eine kalibrierte Wahrscheinlichkeit pro
 Frage. Es handelt sich um eine Entscheidungs-API, nicht um einen Textgenerator,
 daher leitet GoModel sie **nativ** weiter und übersetzt sie nie in Chat oder aus
-Chat. Um dieselben Modelle mit den Request- und Antwortformaten von OpenAI zu
-erreichen, verwenden Sie die [Decisions API](/de/advanced/decisions-api), die
-GoModel in System One übersetzt.
+Chat. Für dieselben Modelle mit den Request- und Antwortformaten von OpenAI
+gibt es die [Decisions API](/de/advanced/decisions-api) und mit denen von
+Gemini [`POST /v1beta/decisions`](/de/advanced/gemini-api#decisions); GoModel
+übersetzt beide in System One.
 
 Der Endpunkt ist verfügbar, sobald ein [`jev`-Provider](/de/providers/jev)
 (gehostetes Jev oder ein selbst gehosteter Kev-Server), ein
-`openrouter`-Provider oder ein
+`openrouter`-Provider, ein
 [`azure`-Provider](/de/providers/azure#decision-modelle)
-(Microsoft-Decision-1) konfiguriert ist. Ohne einen solchen antwortet er mit
-`404`.
+(Microsoft-Decision-1) oder ein
+[`gemini`-Provider](/de/providers/gemini#decision-modelle) konfiguriert ist.
+Ohne einen solchen antwortet er mit `404`. Ein Gemini-Decision-Modell ist das
+einzige Ziel, das nicht wie gesendet weitergeleitet wird: siehe
+[Gemini-Decision-Modelle](#gemini-decision-modelle).
 
 ## Request und Antwort
 
@@ -59,9 +63,9 @@ Die Antwort stammt vom Provider selbst und wird unverändert weitergegeben:
 }
 ```
 
-Die TypeSafe-SDKs senden `POST {base_url}/v1/systemone`. Richten Sie sie daher
-mit Ihrem GoModel-Key auf das Gateway-Root (`base_url="http://localhost:8080"`)
-aus; siehe [Jev / Kev](/de/providers/jev#die-typesafe-sdks-verwenden).
+Die TypeSafe-SDKs senden `POST {base_url}/v1/systemone`. Daher müssen sie
+mit dem GoModel-Key auf das Gateway-Root (`base_url="http://localhost:8080"`)
+zeigen; siehe [Jev / Kev](/de/providers/jev#die-typesafe-sdks-verwenden).
 
 ## Routen
 
@@ -71,9 +75,9 @@ aus; siehe [Jev / Kev](/de/providers/jev#die-typesafe-sdks-verwenden).
 | `POST /v1/systemone/permute` | Nur Kev: führt eine Choice-Frage mit mehreren Optionsreihenfolgen aus (`n_perm`, 1 bis 64, Standard 6) |
 | `POST /v1/systemone/separate` | Nur Kev: führt jede Frage in einem eigenen Forward Pass aus |
 
-Die Kev-Routen verhalten sich wie `/v1/systemone`. Für OpenRouter und Azure
-werden sie abgelehnt, da beide nur die Bewertungsroute bedienen; ein gehosteter
-TypeSafe-`jev`-Provider liefert für sie sein eigenes `404`.
+Die Kev-Routen verhalten sich wie `/v1/systemone`. Für OpenRouter, Azure und
+Gemini werden sie abgelehnt, da diese nur die Bewertungsroute bedienen; ein
+gehosteter TypeSafe-`jev`-Provider liefert für sie sein eigenes `404`.
 
 ## Was das Gateway tut
 
@@ -106,9 +110,9 @@ Formen gleich behandeln. Das Bild muss ein PNG oder JPEG sein; das `format` des
 Assets bleibt erhalten, wenn es angegeben ist, und wird andernfalls aus den
 Bytes des Bildes ermittelt. Ein Formular, das TypeSafe ablehnen würde, etwa ein
 Part, den kein Asset verwendet, ein Asset, das einen fehlenden Part benennt,
-oder ein Bild, das weder PNG noch JPEG ist, liefert `400`. Senden Sie den
-Header `TypeSafe-Danger-Zone-Images: true`, wie von TypeSafe verlangt; das
-Gateway leitet ihn weiter. Kev-Server und Microsoft-Decision-1 von Azure lesen
+oder ein Bild, das weder PNG noch JPEG ist, liefert `400`. Der Header
+`TypeSafe-Danger-Zone-Images: true` muss, wie von TypeSafe verlangt, gesendet
+werden; das Gateway leitet ihn weiter. Kev-Server und Microsoft-Decision-1 von Azure lesen
 nur Text; das Gateway lehnt ihre Bild-Requests nicht ab, und der Upstream
 beantwortet sie.
 
@@ -129,7 +133,8 @@ curl -s http://localhost:8080/v1/systemone \
 | `jev` (gehostet) | `jev/jev-latest`, `jev/jev-preview` und jede versionierte ID wie `jev/jev-1.13.0` |
 | `jev` (Kev-Server) | `kev/kev-latest` und die Aliase des Checkpoints, für einen Provider namens `kev` |
 | `openrouter` | `openrouter/typesafe/jev-1.13`, `openrouter/~typesafe/jev-latest` und die anderen Decision-Modelle von OpenRouter, etwa `openrouter/jaredpalmer/kev-4b` |
-| `azure` | Der Name Ihres Microsoft-Decision-1-Deployments, etwa `azure/ms-decision-1` |
+| `azure` | Der Name des Microsoft-Decision-1-Deployments, etwa `azure/ms-decision-1` |
+| `gemini` | `gemini/gemini-decision-1`, per [Übersetzung](#gemini-decision-modelle) beantwortet |
 
 System-One-Modelle werden in `GET /v1/models` als Utility-Modelle ohne
 Generierungsmodus aufgeführt.
@@ -139,17 +144,49 @@ eine fest gepinnte Version funktioniert, ohne deklariert zu werden: GoModel
 routet ein nicht gelistetes Modell an einen `jev`-Provider, wenn der Name angibt,
 an welchen (`jev/jev-1.13.0`), oder – bei einem einfachen Namen –, wenn genau
 ein `jev`-Provider konfiguriert ist. Ein virtuelles Modell kann eine Version auf
-dieselbe Weise pinnen.
+dieselbe Weise pinnen. Definiert ein `jev`-Provider eine `models`-Liste unter
+`models_mode: allowlist` (dem Standard, sobald `models` gesetzt ist), werden
+nicht gelistete Namen nicht weitergeleitet und liefern `404` (`model_not_found`).
+Wenn keine `models`-Liste gesetzt ist oder `models_mode: merge` bzw. `fallback`
+gilt, wirkt ein `model_filter` am Provider auch auf nicht gelistete Namen. Um
+erkannte Aliase und nicht gelistete gepinnte Versionen neben deklarierten
+Modellen (etwa Preiseinträgen) routbar zu halten, lässt sich `models_mode: merge`
+setzen.
 
 OpenRouter akzeptiert `jev-latest` selbst, GoModel routet aber anhand der
 Katalog-IDs. Damit ein einfaches `jev-latest` (der Standard der TypeSafe-SDKs)
-über OpenRouter weiterhin funktioniert, fügen Sie ein virtuelles Modell hinzu:
+über OpenRouter weiterhin funktioniert, lässt sich ein virtuelles Modell hinzufügen:
 
 ```yaml
 virtual_models:
   - source: jev-latest
     target: openrouter/~typesafe/jev-latest
 ```
+
+## Gemini-Decision-Modelle
+
+Die Decisions API von Gemini kennt dieselben drei Fragearten, daher beantwortet
+ein `gemini`-Decision-Modell auch `/v1/systemone`. GoModel übersetzt den Request
+in die [Form von Gemini](/de/advanced/gemini-api#decisions) und die Antwort
+zurück, sodass ein System-One-Client `gemini-decision-1` verwenden oder per
+Failover darauf ausweichen kann:
+
+| System One | Gemini Decisions |
+| --- | --- |
+| `state`-String | `input` |
+| `state`-Liste mit Bild-`assets` | Text- und Bildblöcke, jedes Bild an der Stelle, an der seine Referenz stand |
+| Jeder andere JSON-`state` | `input`, als dessen JSON-Text; mit Bild-`assets` steht ein Bildblock überall dort, wo der State auf eines verweist |
+| `questions`-Map, in Reihenfolge | `questions`-Map; ein Schlüssel, den Gemini nicht akzeptiert (alles außer Buchstaben, Ziffern, `_` und `-` oder länger als 64 Zeichen), wird für den Request ersetzt und in der Antwort wiederhergestellt |
+| Score-Stufen in `criteria` mit `label` und `description` | Strings der Form `"label: description"` |
+| `usage.input_tokens`, `output_tokens` der Antwort | `total_input_tokens`, `total_output_tokens` von Gemini |
+
+Das `model` der Antwort ist der Name, zu dem der Request aufgelöst wurde, da
+Gemini keinen zurückgibt. Bild-Assets werden inline (`data_base64`) oder als
+Link (`url`) gesendet; ein Inline-Asset ohne `format` erhält seinen Typ aus den
+Bytes des Bildes. Gemini benötigt keinen Header
+`TypeSafe-Danger-Zone-Images`, und das Gateway leitet ihn nicht an Google
+weiter. Nur die Gemini API bedient Decisions, daher liefert ein
+`gemini`-Provider auf dem Vertex-AI-Backend `400`.
 
 ## Caching
 
@@ -158,8 +195,8 @@ Request (gleiche Route, gleiches aufgelöstes Modell, gleiche Guardrails und
 gleicher Body nach Guardrail-Bearbeitungen) aus dem exakten Cache beantwortet
 (`X-Cache: HIT (exact)`) und in der Nutzung als Cache-Treffer erfasst. Der
 semantische Cache bedient System One nie: Ein lediglich ähnlicher State ist
-nicht dieselbe Entscheidung. Senden Sie `Cache-Control: no-cache`, um den Cache
-für einen einzelnen Request zu umgehen.
+nicht dieselbe Entscheidung. Mit `Cache-Control: no-cache` lässt sich der Cache
+für einen einzelnen Request umgehen.
 
 ## Failover
 
@@ -190,7 +227,7 @@ dessen Text, jeden anderen JSON-Wert als sein kodiertes JSON, das auch nach
 einer Bearbeitung gültiges JSON sein muss. Das ist genau das, was
 anonymisierende und blockierende Guardrails benötigen; beispielsweise wird eine
 `string_replace`-Regel, die Kartennummern maskiert, auf `state` angewendet,
-bevor er das Gateway verlässt. Die Fragen sind das feste Schema Ihrer Anwendung
+bevor er das Gateway verlässt. Die Fragen sind das feste Schema der Anwendung
 und werden nicht offengelegt.
 
 Bearbeitungen, für die ein Entscheidungs-Request keinen Platz hat, etwa ein
@@ -208,24 +245,25 @@ eine Warnung.
 
 ## Fehler und Fehlbedienung
 
-Der Endpunkt übersetzt nie und meldet es, wenn ein Request nicht funktionieren
-kann:
+Der Endpunkt übersetzt nie in Chat und meldet es, wenn ein Request nicht
+funktionieren kann:
 
 | Situation | Ergebnis |
 | --- | --- |
-| Kein `jev`-, `openrouter`- oder `azure`-Provider konfiguriert | `404` |
+| Kein `jev`-, `openrouter`-, `azure`- oder `gemini`-Provider konfiguriert | `404` |
 | `model` fehlt | `400` |
+| Ein wiederholtes Top-Level-Feld (unabhängig von der Schreibweise, im JSON-Body oder im Multipart-Teil `request`) oder `model`, `state`, `assets` bzw. `questions` in abweichender Groß-/Kleinschreibung | `400 invalid_request_error` mit Angabe des Felds |
 | Modell auf einem Provider ohne System One oder ein Chat-, Embedding- oder anderes Generierungsmodell (auch über ein virtuelles Modell) | `400 invalid_request_error` mit Begründung; das Gateway protokolliert eine Warnung |
-| Ein System-One-Modell, das an `/v1/chat/completions`, `/v1/responses` oder `/v1/embeddings` gesendet wird | `400 invalid_request_error` mit Verweis auf `/v1/decisions` und `/v1/systemone` |
+| Ein System-One-Modell, das an `/v1/chat/completions`, `/v1/responses` oder `/v1/embeddings` gesendet wird | `400 invalid_request_error` mit Verweis auf `/v1/decisions`, `/v1/systemone` und `/v1beta/decisions` |
 | Upstream-Fehler, etwa eine fehlerhafte Frage | Der Status des Providers mit dessen Meldung |
 
 ## Request-Log, Nutzung und Kosten
 
 Jeder Aufruf ist ein Request-Log-Eintrag unter seiner Route, mit angefordertem und
 aufgelöstem Modell, Provider, Request- und Response-Body, Guardrail-Ergebnissen
-und Failover-Versuchen; filtern Sie das Request-Log nach dem Request-Typ
-**Decisions**. Die Nutzung erfasst `input_tokens` und `output_tokens` der
+und Failover-Versuchen; das Request-Log lässt sich nach dem Request-Typ
+**Decisions** filtern. Die Nutzung erfasst `input_tokens` und `output_tokens` der
 Antwort unter dem Modell, das geantwortet hat. OpenRouter meldet seine eigenen
 `usage.cost`, die als Kosten des Requests erfasst werden; für gehostetes Jev
-deklarieren Sie die Preise am Provider (siehe
+sind die Preise am Provider zu deklarieren (siehe
 [Jev / Kev](/de/providers/jev#modelle-zugriffskontrolle-und-kosten)).

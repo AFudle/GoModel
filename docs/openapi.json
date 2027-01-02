@@ -10924,21 +10924,13 @@
     },
     "/v1/decisions": {
       "post": {
-        "description": "Available when an openai, jev, openrouter, or azure provider is configured. OpenAI models answer natively; Azure gpt-6-luna deployments answer natively too; jev models (Jev, Kev), OpenRouter's decision models, and Azure Microsoft-Decision-1 deployments answer through System One, translated both ways. Hosted Jev reads images sent as base64 data URLs; Kev, OpenRouter, and Microsoft-Decision-1 read text only.",
+        "description": "Available when an openai, jev, openrouter, azure, or gemini provider is configured. OpenAI models answer natively; Azure gpt-6-luna deployments answer natively too; jev models (Jev, Kev), OpenRouter's decision models, and Azure Microsoft-Decision-1 deployments answer through System One, and Gemini's decision models (gemini-decision-1) through Gemini's Decisions API, translated both ways. Hosted Jev reads images sent as base64 data URLs and Gemini reads them inline or linked; Kev, OpenRouter, and Microsoft-Decision-1 read text only.",
         "tags": [
           "decisions"
         ],
         "summary": "Answer typed questions about an input (OpenAI Decisions)",
         "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "description": "Decisions request: model, input, and questions",
-          "required": true
+          "$ref": "#/components/requestBodies/Request3"
         },
         "responses": {
           "200": {
@@ -12373,6 +12365,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/anthropicapi.ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -13538,6 +13540,26 @@
               }
             }
           },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.OpenAIErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.OpenAIErrorEnvelope"
+                }
+              }
+            }
+          },
           "501": {
             "description": "Not Implemented",
             "content": {
@@ -13613,6 +13635,26 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.OpenAIErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.OpenAIErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
             "content": {
               "application/json": {
                 "schema": {
@@ -14152,7 +14194,7 @@
     },
     "/v1/systemone": {
       "post": {
-        "description": "Available when a jev, openrouter, or azure provider is configured. The request and answer follow TypeSafe's System One API; models on providers without that API are rejected rather than translated.",
+        "description": "Available when a jev, openrouter, azure, or gemini provider is configured. The request and answer follow TypeSafe's System One API. Gemini's decision models (gemini-decision-1) answer through Gemini's Decisions API, translated both ways; chat models are rejected rather than translated.",
         "tags": [
           "systemone"
         ],
@@ -14514,6 +14556,98 @@
             "sidebarTitle": "/v1/usage",
             "title": "Self-service usage, budget, and rate limit status",
             "description": "GoModel API reference for GET /v1/usage: Self-service usage, budget, and rate limit status."
+          }
+        }
+      }
+    },
+    "/v1beta/decisions": {
+      "post": {
+        "description": "Available when a gemini, jev, openrouter, or azure provider is configured. Gemini's decision models (gemini-decision-1) answer natively and read text, images, audio, video, and PDF documents. System One models (Jev, Kev, OpenRouter's decision models, Azure Microsoft-Decision-1) answer through System One, translated both ways; they read text, and hosted Jev inline PNG and JPEG images.",
+        "tags": [
+          "gemini"
+        ],
+        "summary": "Answer typed questions about an input (Gemini Decisions)",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Request3"
+        },
+        "responses": {
+          "200": {
+            "description": "Answers keyed by question name, and usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/geminiapi.ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/geminiapi.ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/geminiapi.ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/geminiapi.ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/geminiapi.ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "GeminiApiKey": []
+          },
+          {
+            "GeminiQueryKey": []
+          }
+        ],
+        "x-mint": {
+          "metadata": {
+            "sidebarTitle": "/v1beta/decisions",
+            "title": "Answer typed questions about an input (Gemini Decisions)",
+            "description": "GoModel API reference for POST /v1beta/decisions: Answer typed questions about an input (Gemini Decisions)."
           }
         }
       }
@@ -14924,6 +15058,17 @@
         "description": "System One request: model, state, and questions",
         "required": true
       },
+      "Request3": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object"
+            }
+          }
+        },
+        "description": "Decisions request: model, input, and questions",
+        "required": true
+      },
       "anthropicapi.MessagesRequest": {
         "content": {
           "application/json": {
@@ -14988,6 +15133,10 @@
             "type": "string"
           },
           "DEMO_MODE": {
+            "type": "string"
+          },
+          "EXTENSION_CAPABILITIES": {
+            "description": "ExtensionCapabilities is the comma-separated list of enabled ext.Capability\nnames reported by registered extensions.",
             "type": "string"
           },
           "FAILOVER_ENABLED": {
@@ -15056,12 +15205,15 @@
           "USAGE_PRICING_RECALCULATION_ENABLED": {
             "type": "string"
           },
+          "USAGE_RETENTION_DAYS": {
+            "type": "string"
+          },
           "USER_PATH_HEADER": {
             "description": "UserPathHeader is the canonical name of the inbound header the gateway\nreads user paths from (server.user_path_header), so the Playground sends\nthe header this deployment actually honors.",
             "type": "string"
           },
           "VIRTUAL_MODEL_STRATEGIES": {
-            "description": "VirtualModelStrategies is the comma-separated list of load-balancing\nstrategies this deployment supports. \"adaptive\" appears only when a\nroute-selector extension is registered, so the dashboard never offers\na strategy that would silently fall back to round robin.",
+            "description": "VirtualModelStrategies is the comma-separated list of load-balancing\nstrategies this deployment supports, including any registered\next.RouteEngine strategies and routing-strategy plugins.",
             "type": "string"
           }
         }
@@ -15871,7 +16023,7 @@
         "type": "object",
         "properties": {
           "as_of": {
-            "description": "AsOf is when the server read the page, in unix microseconds on its\nclock. A dashboard compares it with the write stamp of another\nreplica's live entry to tell whether this page already counted it.",
+            "description": "AsOf is the server's Unix microsecond timestamp before the database\nquery, omitted when the reader is unavailable. A remote write stamp\nat or before AsOf does not guarantee inclusion in the page or its totals.",
             "type": "integer"
           },
           "entries": {
@@ -16427,6 +16579,10 @@
       "admin.virtualModelTargetRequest": {
         "type": "object",
         "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": {}
+          },
           "model": {
             "type": "string"
           },
@@ -18716,6 +18872,9 @@
           "name": {
             "type": "string"
           },
+          "namespace": {
+            "type": "string"
+          },
           "role": {
             "type": "string"
           },
@@ -19955,6 +20114,9 @@
               "type": "string"
             }
           },
+          "routing_trace": {
+            "description": "RoutingTrace holds an optional, JSON-serializable decision summary\nproduced by a registered ext.RouteEngine. It must never carry secrets\nor raw prompt text."
+          },
           "temperature": {
             "description": "Request parameters",
             "type": "number"
@@ -20307,11 +20469,16 @@
             "type": "string"
           },
           "rewrite_cost_saved": {
-            "type": "number"
+            "type": "number",
+            "nullable": true
           },
           "rewrite_tokens_saved": {
             "description": "Rewrite savings: prompt tokens request rewriters removed before the\nprovider call, and the estimated input cost avoided (nil when no\nmatched row had a priced savings estimate).",
             "type": "integer"
+          },
+          "routing_cost_saved": {
+            "type": "number",
+            "nullable": true
           },
           "start_date": {
             "type": "string"
@@ -20985,6 +21152,9 @@
           "rewrite_tokens_saved": {
             "type": "integer"
           },
+          "routing_cost_saved": {
+            "type": "number"
+          },
           "total_tokens": {
             "type": "integer"
           },
@@ -21208,6 +21378,12 @@
           "rewrite_tokens_saved": {
             "type": "integer"
           },
+          "routing_baseline_model": {
+            "type": "string"
+          },
+          "routing_cost_saved": {
+            "type": "number"
+          },
           "session_id": {
             "type": "string"
           },
@@ -21232,7 +21408,7 @@
         "type": "object",
         "properties": {
           "as_of": {
-            "description": "AsOf is when the server read the page, in unix microseconds on its\nclock; the admin API sets it. A dashboard compares it with the write\nstamp of another replica's live entry to tell whether this page\nalready counted it.",
+            "description": "AsOf is the admin API server's Unix microsecond timestamp before the\ndatabase query, omitted when the reader is unavailable. A remote write\nstamp at or before AsOf does not guarantee inclusion in the page or its totals.",
             "type": "integer"
           },
           "entries": {
@@ -21262,11 +21438,16 @@
             "type": "integer"
           },
           "rewrite_cost_saved": {
-            "type": "number"
+            "type": "number",
+            "nullable": true
           },
           "rewrite_tokens_saved": {
             "description": "Rewrite savings: prompt tokens request rewriters removed before the\nprovider call, and the estimated input cost avoided (nil when no\nmatched row had a priced savings estimate).",
             "type": "integer"
+          },
+          "routing_cost_saved": {
+            "type": "number",
+            "nullable": true
           },
           "total_billed_cost": {
             "description": "TotalBilledCost is what the period was billed at: provider cost plus\nmarkup. Unlike the other cost fields it includes billed response-cache\nhits in every cache mode, because those are billed to the caller too.",
@@ -21377,6 +21558,10 @@
       "virtualmodels.Target": {
         "type": "object",
         "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": {}
+          },
           "model": {
             "type": "string"
           },
@@ -21600,6 +21785,54 @@
           }
         }
       },
+      "core.ResponsesToolOutputPart": {
+        "description": "Structured content part accepted inside Responses function_call_output.output (\"input_text\", \"input_image\", or \"input_file\").",
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/components/schemas/core.FileContent"
+          },
+          "file_data": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "file_url": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "image_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/core.ImageURLContent"
+              }
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "input_text",
+              "input_image",
+              "input_file"
+            ]
+          }
+        }
+      },
       "core.ResponsesInputElement": {
         "type": "object",
         "properties": {
@@ -21633,7 +21866,17 @@
           },
           "output": {
             "description": "Function call output fields (type=\"function_call_output\") - CallID shared above",
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/core.ResponsesToolOutputPart"
+                }
+              }
+            ]
           },
           "role": {
             "description": "Message fields (type=\"\" or \"message\")",

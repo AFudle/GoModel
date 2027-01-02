@@ -31,6 +31,12 @@ type RoutedModelResolver interface {
 	ResolveModelRouteForUserPath(ctx context.Context, requested core.RequestedModelSelector) (selector core.ModelSelector, route []string, changed bool, err error)
 }
 
+// PlannedModelResolver is an optional RoutedModelResolver that also returns
+// the ResolvedRoutePlan produced by a registered ext.RouteEngine.
+type PlannedModelResolver interface {
+	ResolveModelPlanForUserPath(ctx context.Context, requested core.RequestedModelSelector) (selector core.ModelSelector, route []string, plan *core.ResolvedRoutePlan, changed bool, err error)
+}
+
 // ModelSlowdownResolver optionally resolves an extra-time factor for a
 // requested/resolved model pair. The context carries the effective user path.
 type ModelSlowdownResolver interface {
@@ -97,6 +103,13 @@ type TranslatedRequestPatcher interface {
 // it runs the prompt phase over a System One decision request's state.
 type SystemOneRequestPatcher interface {
 	PatchSystemOneRequest(ctx context.Context, req *core.SystemOneRequest) (*core.SystemOneRequest, error)
+}
+
+// GeminiDecisionRequestPatcher is an optional TranslatedRequestPatcher
+// capability: it runs the prompt phase over a Gemini Decisions request's
+// input.
+type GeminiDecisionRequestPatcher interface {
+	PatchGeminiDecisionRequest(ctx context.Context, req *core.GeminiDecisionRequest) (*core.GeminiDecisionRequest, error)
 }
 
 // DecisionRequestPatcher is an optional TranslatedRequestPatcher capability:

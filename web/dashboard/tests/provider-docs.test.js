@@ -71,11 +71,14 @@ test("providerDocsUrl falls back to overview for registered types without a page
   const fallback = [
     "openai",
     "openrouter",
+    "aimlapi",
     "chutes",
     "fireworks",
     "groq",
     "kilo",
+    "kunavo",
     "meta",
+    "sidehop",
     "trustedrouter",
     "zai",
   ];

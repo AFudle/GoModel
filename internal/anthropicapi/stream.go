@@ -25,6 +25,7 @@ type chatChunk struct {
 	Choices []struct {
 		Delta struct {
 			Content          string              `json:"content"`
+			Refusal          string              `json:"refusal"`
 			ReasoningContent string              `json:"reasoning_content"`
 			Reasoning        string              `json:"reasoning"`
 			StopSequence     string              `json:"stop_sequence"`
@@ -43,6 +44,10 @@ type chatChunk struct {
 type upstreamStreamError struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
+	// Code names the failure when Type is generic: Anthropic and
+	// Responses-bridged streams send "provider_error" or "server_error" with
+	// the upstream's own name here. Some upstreams send a number instead.
+	Code any `json:"code"`
 }
 
 type chatToolCallDelta struct {
@@ -62,6 +67,42 @@ type chatUsage struct {
 	CacheCreationInputTokens int                       `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int                       `json:"cache_read_input_tokens"`
 	PromptTokensDetails      *core.PromptTokensDetails `json:"prompt_tokens_details"`
+}
+
+// blockDeltaEvent is a content_block_delta event. It and blockStopEvent are
+// the events sent once per token or block, so they are encoded from structs
+// in the member order Anthropic's API uses; the once-per-stream events stay
+// maps.
+type blockDeltaEvent struct {
+	Type  string     `json:"type"`
+	Index int        `json:"index"`
+	Delta blockDelta `json:"delta"`
+}
+
+// blockDelta is the delta of a content_block_delta event. Exactly one member
+// besides Type is set, and callers send a delta only for a non-empty value,
+// so omitempty never drops the member a delta type requires.
+type blockDelta struct {
+	Type        string `json:"type"`
+	Text        string `json:"text,omitempty"`
+	Thinking    string `json:"thinking,omitempty"`
+	PartialJSON string `json:"partial_json,omitempty"`
+	Signature   string `json:"signature,omitempty"`
+}
+
+type blockStopEvent struct {
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+}
+
+// deferredToolCall holds a secondary tool call whose deltas arrived while
+// another tool_use block was open (or for a call index already closed), so
+// Anthropic content blocks never interleave or emit deltas after stop.
+type deferredToolCall struct {
+	id        string
+	name      string
+	extra     json.RawMessage
+	arguments strings.Builder
 }
 
 // NewStreamConverter wraps an OpenAI-style chat completion SSE stream and emits
@@ -92,14 +133,19 @@ type streamConverter struct {
 	buffer streaming.StreamBuffer
 	model  string
 
-	started      bool
-	blockOpen    bool
-	blockType    string
-	curIndex     int
-	nextIndex    int
-	toolBlock    map[int]int
-	stopReason   string
+	started       bool
+	blockOpen     bool
+	blockType     string
+	curIndex      int
+	nextIndex     int
+	toolBlock     map[int]int
+	activeTool    int
+	closedTools   map[int]bool
+	deferredTools map[int]*deferredToolCall
+	deferredOrder []int
+	stopReason    string
 	stopSequence string
+	refused      bool
 	// thinkingSeen counts the thinking blocks already rendered from the
 	// cumulative replay state, so a later chunk repeating them adds nothing.
 	thinkingSeen  int
@@ -113,6 +159,8 @@ type streamConverter struct {
 	// upstreamErr is the error the upstream reported mid-stream, if any; it
 	// becomes the error event instead of the generic incomplete-stream one.
 	upstreamErr *upstreamStreamError
+	// deltaEvent is the scratch value emitDelta encodes from.
+	deltaEvent blockDeltaEvent
 }
 
 // finish ends the converted stream when the upstream stops reading. An
@@ -133,7 +181,7 @@ func (sc *streamConverter) finish(err error) {
 	sc.finalized = true
 	errType, message := "api_error", streaming.ErrStreamIncomplete.Error()
 	if upstream := sc.upstreamErr; upstream != nil && strings.TrimSpace(upstream.Message) != "" {
-		errType, message = upstreamErrorType(upstream.Type), upstream.Message
+		errType, message = upstreamErrorType(upstream), upstream.Message
 		err = fmt.Errorf("upstream error: %s", upstream.Message)
 	}
 	sc.endErr = streaming.IncompleteStreamError(err)
@@ -143,13 +191,14 @@ func (sc *streamConverter) finish(err error) {
 	})
 }
 
-// upstreamErrorType maps an OpenAI-style error type onto the nearest
-// Anthropic error type.
-func upstreamErrorType(upstreamType string) string {
-	if strings.HasPrefix(upstreamType, "rate_limit") {
+// upstreamErrorType maps an OpenAI-style error onto the nearest Anthropic
+// error type.
+func upstreamErrorType(upstream *upstreamStreamError) string {
+	code, _ := upstream.Code.(string)
+	if strings.HasPrefix(upstream.Type, "rate_limit") || strings.HasPrefix(code, "rate_limit") {
 		return "rate_limit_error"
 	}
-	return anthropicErrorType(&core.GatewayError{Type: core.ErrorType(upstreamType)})
+	return anthropicErrorType(&core.GatewayError{Type: core.ErrorType(upstream.Type)})
 }
 
 func (sc *streamConverter) Read(p []byte) (int, error) {
@@ -240,20 +289,17 @@ func (sc *streamConverter) handleChunk(chunk *chatChunk) {
 		// same precedence the streaming codec applies.
 		if thinking := cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning); thinking != "" {
 			sc.ensureBlock("thinking")
-			sc.emit("content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": sc.curIndex,
-				"delta": map[string]any{"type": "thinking_delta", "thinking": thinking},
-			})
+			sc.emitDelta(sc.curIndex, blockDelta{Type: "thinking_delta", Thinking: thinking})
 		}
 		sc.handleThinkingReplay(choice.Delta.ExtraContent)
 		if choice.Delta.Content != "" {
 			sc.ensureBlock("text")
-			sc.emit("content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": sc.curIndex,
-				"delta": map[string]any{"type": "text_delta", "text": choice.Delta.Content},
-			})
+			sc.emitDelta(sc.curIndex, blockDelta{Type: "text_delta", Text: choice.Delta.Content})
+		}
+		if choice.Delta.Refusal != "" {
+			sc.refused = true
+			sc.ensureBlock("text")
+			sc.emitDelta(sc.curIndex, blockDelta{Type: "text_delta", Text: choice.Delta.Refusal})
 		}
 		for _, call := range choice.Delta.ToolCalls {
 			sc.handleToolCall(call)
@@ -262,7 +308,7 @@ func (sc *streamConverter) handleChunk(chunk *chatChunk) {
 			sc.stopSequence = choice.Delta.StopSequence
 		}
 		if choice.FinishReason != "" {
-			sc.stopReason = stopReasonFromFinish(choice.FinishReason, len(sc.toolBlock) > 0)
+			sc.stopReason = stopReasonFromFinish(choice.FinishReason, len(sc.toolBlock) > 0 || len(sc.deferredOrder) > 0)
 		}
 	}
 }
@@ -293,6 +339,7 @@ func (sc *streamConverter) handleThinkingReplay(raw json.RawMessage) {
 	for _, block := range blocks[sc.thinkingSeen:] {
 		switch block.Type {
 		case "redacted_thinking":
+			sc.flushDeferredTools()
 			sc.closeBlock()
 			sc.openBlock("redacted_thinking", map[string]any{"type": "redacted_thinking", "data": block.Data})
 			sc.closeBlock()
@@ -301,11 +348,7 @@ func (sc *streamConverter) handleThinkingReplay(raw json.RawMessage) {
 				continue
 			}
 			sc.ensureBlock("thinking")
-			sc.emit("content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": sc.curIndex,
-				"delta": map[string]any{"type": "signature_delta", "signature": *block.Signature},
-			})
+			sc.emitDelta(sc.curIndex, blockDelta{Type: "signature_delta", Signature: *block.Signature})
 			sc.closeBlock()
 		}
 	}
@@ -313,30 +356,76 @@ func (sc *streamConverter) handleThinkingReplay(raw json.RawMessage) {
 }
 
 func (sc *streamConverter) handleToolCall(call chatToolCallDelta) {
+	if (sc.blockOpen && sc.blockType == "tool_use" && sc.activeTool != call.Index) || sc.closedTools[call.Index] {
+		sc.deferToolCall(call)
+		return
+	}
 	index, seen := sc.toolBlock[call.Index]
 	if !seen {
 		sc.closeBlock()
-		block := map[string]any{
-			"type":  "tool_use",
-			"id":    call.ID,
-			"name":  call.Function.Name,
-			"input": map[string]any{},
-		}
-		if extra := bytes.TrimSpace(call.ExtraContent); len(extra) > 0 && !core.IsJSONNull(extra) {
-			block[core.ExtraContentField] = json.RawMessage(extra)
-		}
-		sc.openBlock("tool_use", block)
-		sc.toolBlock[call.Index] = sc.curIndex
+		sc.openToolBlock(call.Index, call.ID, call.Function.Name, call.ExtraContent)
 		index = sc.curIndex
 	}
 	if call.Function.Arguments == "" {
 		return
 	}
-	sc.emit("content_block_delta", map[string]any{
-		"type":  "content_block_delta",
-		"index": index,
-		"delta": map[string]any{"type": "input_json_delta", "partial_json": call.Function.Arguments},
-	})
+	sc.emitDelta(index, blockDelta{Type: "input_json_delta", PartialJSON: call.Function.Arguments})
+}
+
+func (sc *streamConverter) openToolBlock(toolIndex int, id, name string, extraContent json.RawMessage) {
+	block := map[string]any{
+		"type":  "tool_use",
+		"id":    id,
+		"name":  name,
+		"input": map[string]any{},
+	}
+	if extra := bytes.TrimSpace(extraContent); len(extra) > 0 && !core.IsJSONNull(extra) {
+		block[core.ExtraContentField] = json.RawMessage(extra)
+	}
+	sc.activeTool = toolIndex
+	sc.openBlock("tool_use", block)
+	sc.toolBlock[toolIndex] = sc.curIndex
+}
+
+func (sc *streamConverter) deferToolCall(call chatToolCallDelta) {
+	if sc.deferredTools == nil {
+		sc.deferredTools = make(map[int]*deferredToolCall)
+	}
+	dt := sc.deferredTools[call.Index]
+	if dt == nil {
+		dt = &deferredToolCall{}
+		sc.deferredTools[call.Index] = dt
+		sc.deferredOrder = append(sc.deferredOrder, call.Index)
+	}
+	dt.id = cmp.Or(dt.id, call.ID)
+	dt.name = cmp.Or(dt.name, call.Function.Name)
+	if len(dt.extra) == 0 {
+		if extra := bytes.TrimSpace(call.ExtraContent); len(extra) > 0 && !core.IsJSONNull(extra) {
+			dt.extra = append(json.RawMessage(nil), extra...)
+		}
+	}
+	dt.arguments.WriteString(call.Function.Arguments)
+}
+
+func (sc *streamConverter) flushDeferredTools() {
+	if len(sc.deferredOrder) == 0 {
+		return
+	}
+	sc.closeBlock()
+	order := sc.deferredOrder
+	sc.deferredOrder = nil
+	for _, toolIndex := range order {
+		dt := sc.deferredTools[toolIndex]
+		delete(sc.deferredTools, toolIndex)
+		if dt == nil {
+			continue
+		}
+		sc.openToolBlock(toolIndex, dt.id, dt.name, dt.extra)
+		if args := dt.arguments.String(); args != "" {
+			sc.emitDelta(sc.curIndex, blockDelta{Type: "input_json_delta", PartialJSON: args})
+		}
+		sc.closeBlock()
+	}
 }
 
 // ensureBlock opens a text or thinking content block, closing any block of a
@@ -345,6 +434,7 @@ func (sc *streamConverter) ensureBlock(blockType string) {
 	if sc.blockOpen && sc.blockType == blockType {
 		return
 	}
+	sc.flushDeferredTools()
 	sc.closeBlock()
 	contentBlock := map[string]any{"type": blockType}
 	if blockType == "thinking" {
@@ -375,11 +465,14 @@ func (sc *streamConverter) closeBlock() {
 	if !sc.blockOpen {
 		return
 	}
+	if sc.blockType == "tool_use" {
+		if sc.closedTools == nil {
+			sc.closedTools = make(map[int]bool)
+		}
+		sc.closedTools[sc.activeTool] = true
+	}
 	sc.blockOpen = false
-	sc.emit("content_block_stop", map[string]any{
-		"type":  "content_block_stop",
-		"index": sc.curIndex,
-	})
+	sc.emit("content_block_stop", &blockStopEvent{Type: "content_block_stop", Index: sc.curIndex})
 }
 
 func (sc *streamConverter) ensureStarted(id, model string) {
@@ -416,6 +509,7 @@ func (sc *streamConverter) finalize() {
 	}
 	sc.finalized = true
 	sc.ensureStarted("", "")
+	sc.flushDeferredTools()
 	sc.closeBlock()
 
 	stopReason := sc.stopReason
@@ -426,6 +520,9 @@ func (sc *streamConverter) finalize() {
 	if sc.stopSequence != "" && stopReason == "end_turn" {
 		stopReason = "stop_sequence"
 		stopSequence = sc.stopSequence
+	}
+	if sc.refused && stopReason == "end_turn" {
+		stopReason = "refusal"
 	}
 	sc.emit("message_delta", map[string]any{
 		"type":  "message_delta",
@@ -455,13 +552,23 @@ func (sc *streamConverter) usagePayload() map[string]any {
 	return payload
 }
 
+// emitDelta appends a content_block_delta event for the block at index. It
+// reuses one event value per stream, so a delta costs no allocation beyond
+// its encoding.
+func (sc *streamConverter) emitDelta(index int, delta blockDelta) {
+	sc.deltaEvent = blockDeltaEvent{Type: "content_block_delta", Index: index, Delta: delta}
+	sc.emit("content_block_delta", &sc.deltaEvent)
+}
+
 // emit appends a complete Anthropic SSE event to the output buffer.
-func (sc *streamConverter) emit(eventType string, payload map[string]any) {
+func (sc *streamConverter) emit(eventType string, payload any) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	sc.buffer.AppendString("event: " + eventType + "\ndata: ")
+	sc.buffer.AppendString("event: ")
+	sc.buffer.AppendString(eventType)
+	sc.buffer.AppendString("\ndata: ")
 	sc.buffer.AppendBytes(data)
 	sc.buffer.AppendString("\n\n")
 }

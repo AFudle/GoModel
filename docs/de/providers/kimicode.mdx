@@ -1,6 +1,6 @@
 ---
 title: "Kimi Code"
-description: "Konfigurieren Sie Kimi Code in GoModel und verstehen Sie den Modell-Alias, den Vorbehalt bei Embeddings und das Kontingentverhalten."
+description: "Konfiguriere Kimi Code in GoModel und verstehe den Modell-Alias, den Vorbehalt bei Embeddings und das Kontingentverhalten."
 icon: "code"
 keywords: ["Kimi Code", "Moonshot", "Kontingent", "quota", "Provider-Einrichtung", "provider setup"]
 ---
@@ -39,10 +39,10 @@ providers:
 <Note>
   Der Provider-`type` ist `kimicode` (ohne Bindestrich). Der Konfigurationsschlüssel
   (`kimicode` im obigen Beispiel) ist frei wählbar und identifiziert nur diesen
-  Eintrag in Ihrer Konfiguration; er kann geändert werden.
+  Eintrag in deiner Konfiguration; er kann geändert werden.
 </Note>
 
-Sie können die Base-URL und die Modellliste auch so überschreiben:
+Du kannst die Base-URL und die Modellliste auch so überschreiben:
 
 ```bash
 KIMICODE_BASE_URL=https://api.kimi.ai/coding/v1
@@ -58,7 +58,7 @@ KIMICODE_BASE_URL=https://api.kimi.com/coding/v1
 
 ## Modelle
 
-Der Standard-Alias für das Chat-Modell ist `kimi-for-coding`. Sie können ihn in einem
+Der Standard-Alias für das Chat-Modell ist `kimi-for-coding`. Du kannst ihn in einem
 virtuellen Modell referenzieren oder direkt über den OpenAI-kompatiblen Endpunkt
 `/v1/chat/completions` aufrufen.
 
@@ -68,11 +68,34 @@ virtual_models:
     target: kimicode/kimi-for-coding
 ```
 
+## Tool-Schemas
+
+Moonshot- und Kimi-Endpunkte validieren die `parameters` jedes Tools gegen Moonshot Flavored JSON
+Schema und lehnen den gesamten Request mit `400 ... is not a valid moonshot flavored json schema`
+ab, sobald ein Tool ein nicht unterstütztes Konstrukt nutzt. GoModel schreibt die vom Upstream
+abgelehnten Konstrukte vor dem Weiterleiten bei `/v1/chat/completions`, `/v1/responses` und
+`/v1/messages` um — sowohl beim Provider `kimicode` als auch bei `openai`-Providern, deren
+`base_url` auf `api.moonshot.ai`, `api.moonshot.cn`, `api.kimi.ai` oder `api.kimi.com` zeigt:
+
+| Vom Client gesendet | An Upstream weitergeleitet |
+| --- | --- |
+| `enum` ohne `type` oder mit einem von MFJS abgelehnten Mehrfachtyp-Array | `type` wird aus den Werten abgeleitet; gemischte Typen werden zu typisierten `anyOf`-Zweigen; ein leeres `enum: []` wird entfernt (fehlerhafte `type`-Werte bleiben unverändert) |
+| Tupel-`items` (ein Array von Schemas) | Ein Schema, das jedes der Elemente akzeptiert |
+| Boolesches Schema (`true`, `false`) für `parameters`, eine Property, `items`, einen `anyOf`-Zweig oder einen Eintrag in `$defs` / `definitions`; oder `parameters: null` | `{}`, `{"not": {}}` (boolesches `additionalProperties` bleibt unverändert) |
+| `"description": null` | Entfernt |
+
+Kontextabhängige oder ignorierte Konstrukte, die Moonshot bereits akzeptiert oder serverseitig
+kanonisiert (etwa `oneOf`, `const`, `format` sowie Einschränkungen neben `$ref` oder `anyOf`),
+werden strukturell nicht umgeformt, während lokale Korrekturen aus der Tabelle oben (etwa das
+Entfernen von `"description": null`) weiterhin greifen. Nicht reparierbare Konstrukte (etwa ein
+nicht auflösbares `$ref` oder fehlerhafte Schlüsselwortwerte) bleiben wie gesendet;
+`response_format`-Schemas und Passthrough-Requests werden nicht umgeschrieben.
+
 ## Embeddings
 
 Kimi Code stellt `bge_m3_embed` für Embeddings bereit, dieses Modell ist Upstream jedoch
-nicht dokumentiert. Behandeln Sie es als experimentell: Testen Sie Verfügbarkeit und
-Dimensionalität in Ihrem Konto, bevor Sie sich in produktiven Workflows darauf verlassen.
+nicht dokumentiert. Behandle es als experimentell: Teste Verfügbarkeit und
+Dimensionalität in deinem Konto, bevor du dich in produktiven Workflows darauf verlässt.
 
 ## Preise und Kontingent
 
@@ -83,7 +106,7 @@ einordnen, kann aber dennoch auf Kimi Code zurückgreifen, wenn kein Provider mi
 verfügbar ist.
 
 Das Upstream-Kontingent basiert auf einer wöchentlichen Erneuerung plus einem rollierenden
-Fünf-Stunden-Fenster. Planen Sie Burst-Limits ein und bevorzugen Sie zurückhaltende
+Fünf-Stunden-Fenster. Plane Burst-Limits ein und bevorzuge zurückhaltende
 Retry-Einstellungen pro Provider:
 
 ```yaml

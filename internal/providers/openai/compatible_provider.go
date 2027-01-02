@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/goccy/go-json"
 
@@ -52,6 +53,12 @@ type CompatibleProviderConfig struct {
 	// (core.NarrowToAllowedTools), so an upstream that ignores or rejects the
 	// unknown choice type cannot call a tool outside it.
 	ForwardAllowedTools bool
+	// SanitizeMoonshotTools adapts tool parameter schemas to Moonshot Flavored
+	// JSON Schema before forwarding Chat Completions and Responses requests.
+	// When false, adaptation still activates automatically whenever BaseURL
+	// targets a Moonshot or Kimi host (moonshot.ai, moonshot.cn, kimi.ai,
+	// kimi.com).
+	SanitizeMoonshotTools bool
 }
 
 // CompatibleProvider is the single transport engine for every
@@ -88,24 +95,28 @@ type CompatibleProvider struct {
 	// configured instance name when the factory supplied one (so two
 	// instances of one type stay distinguishable), the provider type
 	// otherwise.
-	providerName          string
-	requestMutator        RequestMutator
-	adaptChatRequest      func(*core.ChatRequest) (*core.ChatRequest, error)
-	chatRequestHeaders    func(context.Context, *core.ChatRequest) http.Header
-	normalizeChatResponse func([]byte) []byte
-	forwardAllowedTools   bool
+	providerName                string
+	requestMutator              RequestMutator
+	adaptChatRequest            func(*core.ChatRequest) (*core.ChatRequest, error)
+	chatRequestHeaders          func(context.Context, *core.ChatRequest) http.Header
+	normalizeChatResponse       func([]byte) []byte
+	forwardAllowedTools         bool
+	alwaysSanitizeMoonshotTools bool
+	moonshotHostTools           atomic.Bool
 }
 
 func NewCompatibleProvider(apiKey string, opts providers.ProviderOptions, cfg CompatibleProviderConfig) *CompatibleProvider {
 	p := &CompatibleProvider{
-		keys:                  opts.Keyring(apiKey),
-		providerName:          opts.ClientName(cfg.ProviderName),
-		requestMutator:        cfg.RequestMutator,
-		adaptChatRequest:      cfg.AdaptChatRequest,
-		chatRequestHeaders:    cfg.ChatRequestHeaders,
-		normalizeChatResponse: cfg.NormalizeChatResponse,
-		forwardAllowedTools:   cfg.ForwardAllowedTools,
+		keys:                        opts.Keyring(apiKey),
+		providerName:                opts.ClientName(cfg.ProviderName),
+		requestMutator:              cfg.RequestMutator,
+		adaptChatRequest:            cfg.AdaptChatRequest,
+		chatRequestHeaders:          cfg.ChatRequestHeaders,
+		normalizeChatResponse:       cfg.NormalizeChatResponse,
+		forwardAllowedTools:         cfg.ForwardAllowedTools,
+		alwaysSanitizeMoonshotTools: cfg.SanitizeMoonshotTools,
 	}
+	p.moonshotHostTools.Store(isMoonshotBaseURL(cfg.BaseURL))
 	clientCfg := llmclient.Config{
 		ProviderName:   opts.ClientName(cfg.ProviderName),
 		BaseURL:        cfg.BaseURL,
@@ -145,7 +156,12 @@ func (p *CompatibleProvider) withPinnedKey(ctx context.Context) context.Context 
 }
 
 func (p *CompatibleProvider) SetBaseURL(url string) {
+	p.moonshotHostTools.Store(isMoonshotBaseURL(url))
 	p.client.SetBaseURL(url)
+}
+
+func (p *CompatibleProvider) shouldSanitizeMoonshotTools() bool {
+	return p.alwaysSanitizeMoonshotTools || p.moonshotHostTools.Load()
 }
 
 // ProviderName returns the name this provider reports to clients: the
@@ -277,10 +293,22 @@ func (p *CompatibleProvider) adaptedChatRequest(ctx context.Context, req *core.C
 		}
 		req = adapted
 	}
-	if p.forwardAllowedTools {
-		return req, nil
+	if !p.forwardAllowedTools {
+		narrowed, err := narrowAllowedTools(req)
+		if err != nil {
+			return nil, err
+		}
+		req = narrowed
 	}
-	return narrowAllowedTools(req)
+	if p.shouldSanitizeMoonshotTools() && len(req.Tools) > 0 {
+		if tools, changed := SanitizeMoonshotTools(req.Tools); changed {
+			slog.Debug("sanitized tool schemas for Moonshot JSON Schema compatibility", "provider", p.providerName, "model", req.Model)
+			copied := *req
+			copied.Tools = tools
+			req = &copied
+		}
+	}
+	return req, nil
 }
 
 // adaptWithinEffortCeiling runs the provider's AdaptChatRequest hook, and
@@ -408,17 +436,56 @@ func normalizeModelsResponse(resp *core.ModelsResponse) {
 	}
 }
 
+func (p *CompatibleProvider) adaptedResponsesRequest(req *core.ResponsesRequest, stripEncrypted bool) (*core.ResponsesRequest, error) {
+	input, inputChanged, err := providers.SanitizeResponsesReasoningInput(req.Input, stripEncrypted, p.providerName)
+	if err != nil {
+		return nil, err
+	}
+	tools := req.Tools
+	var toolsChanged bool
+	if p.shouldSanitizeMoonshotTools() && len(tools) > 0 {
+		if tools, toolsChanged = SanitizeMoonshotTools(tools); toolsChanged {
+			slog.Debug("sanitized tool schemas for Moonshot JSON Schema compatibility", "provider", p.providerName, "model", req.Model)
+		}
+	}
+	if !inputChanged && !toolsChanged {
+		return req, nil
+	}
+	adapted := *req
+	if inputChanged {
+		adapted.Input = input
+	}
+	if toolsChanged {
+		adapted.Tools = tools
+	}
+	return &adapted, nil
+}
+
 func (p *CompatibleProvider) Responses(ctx context.Context, req *core.ResponsesRequest) (*core.ResponsesResponse, error) {
 	if req == nil {
 		return nil, core.NewInvalidRequestError("responses request is required", nil)
 	}
+	stripEncrypted := core.IsCrossProviderFailover(ctx)
+	resp, err := p.responsesOnce(ctx, req, stripEncrypted)
+	if err != nil && !stripEncrypted && providers.IsInvalidEncryptedContentError(err) && providers.InputHasEncryptedReasoning(req.Input) {
+		slog.Debug("retrying responses request without unverifiable encrypted_content", "provider", p.providerName)
+		resp, err = p.responsesOnce(core.WithIdempotencyKey(ctx, ""), req, true)
+	}
+	return resp, err
+}
+
+func (p *CompatibleProvider) responsesOnce(ctx context.Context, req *core.ResponsesRequest, stripEncrypted bool) (*core.ResponsesResponse, error) {
+	adapted, err := p.adaptedResponsesRequest(req, stripEncrypted)
+	if err != nil {
+		return nil, err
+	}
 	var resp core.ResponsesResponse
-	err := p.doModelRequest(ctx, llmclient.Request{
+	err = p.doModelRequest(ctx, llmclient.Request{
 		Method:    http.MethodPost,
 		Endpoint:  "/responses",
 		Operation: llmclient.OperationChat,
 		Model:     req.Model,
-		Body:      req,
+		Body:      adapted,
 	}, &resp, &resp.Model)
 	if err != nil {
 		return nil, err
@@ -430,12 +497,26 @@ func (p *CompatibleProvider) StreamResponses(ctx context.Context, req *core.Resp
 	if req == nil {
 		return nil, core.NewInvalidRequestError("responses request is required", nil)
 	}
+	stripEncrypted := core.IsCrossProviderFailover(ctx)
+	stream, err := p.streamResponsesOnce(ctx, req, stripEncrypted)
+	if err != nil && !stripEncrypted && providers.IsInvalidEncryptedContentError(err) && providers.InputHasEncryptedReasoning(req.Input) {
+		slog.Debug("retrying responses request without unverifiable encrypted_content", "provider", p.providerName)
+		stream, err = p.streamResponsesOnce(core.WithIdempotencyKey(ctx, ""), req, true)
+	}
+	return stream, err
+}
+
+func (p *CompatibleProvider) streamResponsesOnce(ctx context.Context, req *core.ResponsesRequest, stripEncrypted bool) (io.ReadCloser, error) {
+	adapted, err := p.adaptedResponsesRequest(req, stripEncrypted)
+	if err != nil {
+		return nil, err
+	}
 	stream, err := p.client.DoStream(ctx, p.prepareRequest(llmclient.Request{
 		Method:    http.MethodPost,
 		Endpoint:  "/responses",
 		Operation: llmclient.OperationChat,
 		Model:     req.Model,
-		Body:      req.WithStreaming(),
+		Body:      adapted.WithStreaming(),
 	}))
 	if err != nil {
 		return nil, err
@@ -498,14 +579,9 @@ func (p *CompatibleProvider) DeleteResponse(ctx context.Context, id string) (*co
 }
 
 func (p *CompatibleProvider) CountResponseInputTokens(ctx context.Context, req *core.ResponsesRequest) (*core.ResponseInputTokensResponse, error) {
-	if req == nil {
-		return nil, core.NewInvalidRequestError("responses input token request is required", nil)
-	}
 	var resp core.ResponseInputTokensResponse
-	err := p.Do(ctx, llmclient.Request{
-		Method:   http.MethodPost,
-		Endpoint: "/responses/input_tokens",
-		Body:     responseInputTokensRequestFromResponses(req),
+	err := p.doResponsesUtility(ctx, req, "responses input token request is required", "/responses/input_tokens", func(r *core.ResponsesRequest) any {
+		return responseInputTokensRequestFromResponses(r)
 	}, &resp)
 	if err != nil {
 		return nil, err
@@ -517,14 +593,9 @@ func (p *CompatibleProvider) CountResponseInputTokens(ctx context.Context, req *
 }
 
 func (p *CompatibleProvider) CompactResponse(ctx context.Context, req *core.ResponsesRequest) (*core.ResponseCompactResponse, error) {
-	if req == nil {
-		return nil, core.NewInvalidRequestError("responses compact request is required", nil)
-	}
 	var resp core.ResponseCompactResponse
-	err := p.Do(ctx, llmclient.Request{
-		Method:   http.MethodPost,
-		Endpoint: "/responses/compact",
-		Body:     responseCompactRequestFromResponses(req),
+	err := p.doResponsesUtility(ctx, req, "responses compact request is required", "/responses/compact", func(r *core.ResponsesRequest) any {
+		return responseCompactRequestFromResponses(r)
 	}, &resp)
 	if err != nil {
 		return nil, err
@@ -533,6 +604,36 @@ func (p *CompatibleProvider) CompactResponse(ctx context.Context, req *core.Resp
 		resp.Object = "response.compaction"
 	}
 	return &resp, nil
+}
+
+func (p *CompatibleProvider) doResponsesUtility(
+	ctx context.Context,
+	req *core.ResponsesRequest,
+	requiredMessage, endpoint string,
+	buildBody func(*core.ResponsesRequest) any,
+	result any,
+) error {
+	if req == nil {
+		return core.NewInvalidRequestError(requiredMessage, nil)
+	}
+	callOnce := func(callCtx context.Context, stripEncrypted bool) error {
+		adapted, err := p.adaptedResponsesRequest(req, stripEncrypted)
+		if err != nil {
+			return err
+		}
+		return p.Do(callCtx, llmclient.Request{
+			Method:   http.MethodPost,
+			Endpoint: endpoint,
+			Body:     buildBody(adapted),
+		}, result)
+	}
+	stripEncrypted := core.IsCrossProviderFailover(ctx)
+	err := callOnce(ctx, stripEncrypted)
+	if err != nil && !stripEncrypted && providers.IsInvalidEncryptedContentError(err) && providers.InputHasEncryptedReasoning(req.Input) {
+		slog.Debug("retrying responses utility request without unverifiable encrypted_content", "provider", p.providerName, "endpoint", endpoint)
+		err = callOnce(core.WithIdempotencyKey(ctx, ""), true)
+	}
+	return err
 }
 
 func responseInputTokensRequestFromResponses(req *core.ResponsesRequest) *core.ResponseInputTokensRequest {
@@ -583,6 +684,7 @@ func (p *CompatibleProvider) Passthrough(ctx context.Context, req *core.Passthro
 		Stream:          req.Stream,
 		StreamUncertain: req.StreamUncertain,
 		RawBodyReader:   req.Body,
+		RawBodyLength:   req.ContentLength,
 		Headers:         req.Headers,
 	}))
 	if err != nil {

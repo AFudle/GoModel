@@ -34,6 +34,11 @@ type ServerConfig struct {
 	BodySizeLimit     string `yaml:"body_size_limit" env:"BODY_SIZE_LIMIT"` // Max request body size (e.g., "10M", "1024K")
 	SwaggerEnabled    bool   `yaml:"swagger_enabled" env:"SWAGGER_ENABLED"` // Whether to expose the Swagger UI at /swagger/index.html
 	PprofEnabled      bool   `yaml:"pprof_enabled" env:"PPROF_ENABLED"`     // Whether to expose debug profiling routes at /debug/pprof/*
+	// AccessLogEnabled emits one stdout log line per HTTP request via Echo's
+	// RequestLogger middleware. Default: false — persistent request logs and
+	// live logs cover model traffic without per-request stdout overhead, while
+	// unhandled errors and panics still log through the server error handler.
+	AccessLogEnabled bool `yaml:"access_log_enabled" env:"ACCESS_LOG_ENABLED"`
 	// EnablePassthroughRoutes exposes provider-native passthrough endpoints under
 	// /p/{provider}/{endpoint}. Default: true.
 	EnablePassthroughRoutes bool `yaml:"enable_passthrough_routes" env:"ENABLE_PASSTHROUGH_ROUTES"`
@@ -207,14 +212,11 @@ func NormalizeHeaderName(value, fallback string) (string, error) {
 // NormalizeBasePath canonicalizes the public mount path for the HTTP server.
 // Empty, whitespace-only, and "/" all resolve to root.
 func NormalizeBasePath(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" || trimmed == "/" {
+	trimmed := trimLeadingSlashes(value)
+	if trimmed == "" {
 		return "/"
 	}
-	if !strings.HasPrefix(trimmed, "/") {
-		trimmed = "/" + trimmed
-	}
-	normalized := path.Clean(trimmed)
+	normalized := path.Clean("/" + trimmed)
 	if normalized == "." || normalized == "/" {
 		return "/"
 	}
@@ -224,20 +226,22 @@ func NormalizeBasePath(value string) string {
 // JoinBasePath prefixes urlPath with the normalized public mount path.
 func JoinBasePath(basePath, urlPath string) string {
 	basePath = NormalizeBasePath(basePath)
-	trimmedPath := strings.TrimSpace(urlPath)
-	if trimmedPath == "" || trimmedPath == "/" {
-		if basePath == "/" {
-			return "/"
-		}
+	trimmedPath := trimLeadingSlashes(urlPath)
+	if trimmedPath == "" {
 		return basePath
 	}
-	if !strings.HasPrefix(trimmedPath, "/") {
-		trimmedPath = "/" + trimmedPath
-	}
 	if basePath == "/" {
-		return trimmedPath
+		return "/" + trimmedPath
 	}
-	return basePath + trimmedPath
+	return basePath + "/" + trimmedPath
+}
+
+// trimLeadingSlashes drops surrounding whitespace and every leading slash or
+// backslash, so callers add exactly one "/". A path that kept "//" or "/\"
+// at its start would be read by browsers as a protocol-relative URL to
+// another host.
+func trimLeadingSlashes(value string) string {
+	return strings.TrimLeft(strings.TrimSpace(value), "/\\")
 }
 
 // ValidateBodySizeLimit validates a body size limit string.

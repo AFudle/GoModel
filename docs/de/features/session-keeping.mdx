@@ -85,6 +85,40 @@ die Session wird neu gepinnt – eine Session klebt nie an einem toten Ziel, und
 das ehrliche 429-Verhalten bei vollständiger Auslastung aller Ziele bleibt
 unverändert.
 
+Bei Requests mit Session, die über ein virtuelles Modell geroutet werden,
+kann ein erfolgreiches
+[Failover](/de/features/failover#sessions-bleiben-auf-dem-fallback) die Session
+nach den Regeln der Strategie auf das Fallback-Ziel neu pinnen. So wird nicht
+allein wegen der Rückkehr des ursprünglichen Ziels zu einem kalten Prompt-Cache
+gewechselt. Gleichzeitige Failover-Vorgänge können um denselben Pin
+konkurrieren. Ein Request, der den Provider im Feld `provider` angibt, kann
+weiterhin die Failover-Kette eines virtuellen Modells nutzen, das genau
+dieses Modell überlagert und es als Ziel enthält; ein erfolgreicher
+Wiederholungsversuch ändert jedoch keine Pins der Session auf virtuellen
+Modellen.
+
+Bei der Strategie `failover` beginnt eine Session ohne Pin beim ersten
+verfügbaren Ziel, und das erste Ziel wird nie gepinnt. Eine Session wird auf
+ein tieferes Ziel gepinnt, wenn dieses antwortet, nachdem die Ziele darüber
+fehlerhaft waren, oder wenn es gewählt wird, weil die Ziele darüber nicht
+verfügbar oder ausgelastet sind; danach bleibt sie nach den obigen Regeln dort.
+
+Beim erneuten Pinning in einer Kette virtueller Modelle rekonstruiert das
+Gateway eine Route zum erfolgreichen Fallback-Selector, nicht zum Provider,
+der unabhängig davon für die Ausführung gewählt wurde. Zuerst wird eine
+exakte Übereinstimmung mit dem deklarierten Selector gesucht (zum Beispiel
+passt `m` zu `m`, auch wenn Azure den Request ausführt; `azure/m` passt zu
+`azure/m`). Gibt es keine exakte Übereinstimmung, kann ein ohne Provider
+deklariertes Ziel anhand seines Modellnamens passen. In beiden Suchläufen
+wird der zuerst deklarierte passende Zweig verwendet. Jede Ebene auf dieser
+rekonstruierten Route mit mehreren Zielen und aktivierter Session-Affinität
+folgt ihrer eigenen Pinning-Regel.
+`round_robin`- und `cost`-Ebenen pinnen die passende Teilroute neu. Eine
+`failover`-Ebene pinnt nur ein nachrangiges Ziel; entspricht die passende
+Teilroute ihrem ersten Ziel, wird ein vorhandener Pin auf dieser Ebene
+stattdessen aufgehoben. Wo der aktive Route-Selector die Affinität steuert,
+behält er die Kontrolle über den Pin.
+
 Bei der Strategie `adaptive` wird der Pin an den Route-Selector übergeben, der
 bei jedem Request entscheidet, ob die Session ihn behält – sofern mehr als ein
 Ziel infrage kommt. (Bei nur einem infrage kommenden Ziel gibt es nichts zu
@@ -97,8 +131,11 @@ dort neu gepinnt. Ein Ziel, das lediglich *langsam* ist, behält seine Session
 dennoch: Ein Wechsel würde den Prompt-Cache des Providers verwerfen, den der Pin
 schützen soll. Siehe [Intelligentes Routing](/de/pro/intelligent-routing).
 
-Die Affinität ist standardmäßig aktiviert und kann pro Weiterleitung deaktiviert
-werden:
+Die Affinität ist standardmäßig bei jeder Strategie aktiviert und kann pro
+Weiterleitung deaktiviert werden. Das schaltet Pinning aus und stellt die
+zustandslose Wahl der Strategie wieder her – bei `strategy: failover` also das
+erste verfügbare Ziel bei jedem Request, bei `round_robin` rotiert die Auswahl
+weiterhin und bei `cost` wird weiterhin das günstigste Ziel gewählt:
 
 ```yaml
 virtual_models:
@@ -120,7 +157,7 @@ einer Session einfach neu gepinnt. Inaktive Sessions laufen nach 6 Stunden ab.
 
 Die API-Key-Affinität ist deterministisch statt gespeichert, daher wählt
 dieselbe geordnete Key-Menge über Replicas und Neustarts hinweg denselben Key.
-Deaktivieren Sie sie pro Provider mit `session_sticky_keys: false`,
+Deaktiviere sie pro Provider mit `session_sticky_keys: false`,
 `<PROVIDER>[_SUFFIX]_SESSION_STICKY_KEYS=false` oder über das Kontrollkästchen
 **Session-sticky API keys** im Dashboard. Requests ohne erkannte Session werden
 weiterhin per Round Robin verteilt.
@@ -217,9 +254,9 @@ Header mit Zugangsdaten (`Authorization`, API-Key-Header, …) werden als
 Session-Quellen abgelehnt, da die Session-ID in Request-Log- und Nutzungsdatensätzen
 gespeichert wird.
 
-**Wann Sie die Standardwerte ändern sollten:** Setzen Sie
+**Wann sich die Standardwerte ändern sollten:** Setze
 `SESSION_AUTO_DETECT=false`, wenn nur explizit gekennzeichnete Sessions
-gruppiert werden sollen; setzen Sie `session_affinity: false` bei einer
-Weiterleitung, wenn Ihnen eine strikte Lastverteilung wichtiger ist als
+gruppiert werden sollen; setze `session_affinity: false` bei einer
+Weiterleitung, wenn strikte Lastverteilung wichtiger ist als
 Cache-Affinität (zum Beispiel reines Round-Robin-Kapazitäts-Balancing über
 identische Deployments).

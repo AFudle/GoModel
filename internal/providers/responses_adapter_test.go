@@ -21,7 +21,8 @@ type capturingChatProvider struct {
 	streamErr   error
 }
 
-func (p *capturingChatProvider) ChatCompletion(_ context.Context, _ *core.ChatRequest) (*core.ChatResponse, error) {
+func (p *capturingChatProvider) ChatCompletion(_ context.Context, req *core.ChatRequest) (*core.ChatResponse, error) {
+	p.capturedReq = req
 	return p.chatResp, nil
 }
 
@@ -318,10 +319,24 @@ func TestConvertResponsesRequestToChat(t *testing.T) {
 			expectErr: true,
 		},
 		{
+			name:      "nil request fails",
+			expectErr: true,
+		},
+		{
 			name: "nil input fails",
 			input: &core.ResponsesRequest{
 				Model: "test-model",
 				Input: nil,
+			},
+			expectErr: true,
+		},
+		{
+			name: "invalid extra fields merge with text fails",
+			input: &core.ResponsesRequest{
+				Model:       "test-model",
+				Input:       "Hello",
+				ExtraFields: core.UnknownJSONFieldsFromMap(map[string]json.RawMessage{"bad": json.RawMessage("{")}),
+				Text:        map[string]any{"verbosity": "low"},
 			},
 			expectErr: true,
 		},
@@ -594,11 +609,14 @@ func TestConvertResponsesRequestToChat_IgnoresUnsupportedTools(t *testing.T) {
 
 	chatReq, err := ConvertResponsesRequestToChat(req)
 	require.NoError(t, err)
-	require.Len(t, chatReq.Tools, 1)
+	require.Len(t, chatReq.Tools, 2)
 
 	function, ok := chatReq.Tools[0]["function"].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, "exec_command", function["name"], "Tools[0] = %#v, want exec_command function", chatReq.Tools[0])
+	require.Equal(t, "multi_agent_v1__spawn_agent", function["name"], "Tools[0] = %#v, want flattened spawn_agent function", chatReq.Tools[0])
+	function, ok = chatReq.Tools[1]["function"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "exec_command", function["name"], "Tools[1] = %#v, want exec_command function", chatReq.Tools[1])
 	require.Equal(t, "auto", chatReq.ToolChoice)
 }
 
@@ -658,21 +676,26 @@ func TestConvertResponsesRequestToChat_DropsToolChoiceWithoutTools(t *testing.T)
 	}
 }
 
-func TestConvertResponsesRequestToChat_DropsChoiceForOmittedNamespaceChild(t *testing.T) {
+func TestConvertResponsesRequestToChat_DropsChoiceForUnmappedNamespaceChild(t *testing.T) {
 	parallelToolCalls := true
 	tests := []struct {
 		name       string
 		toolChoice map[string]any
-		wantChoice bool
+		wantChoice any
 	}{
 		{
-			name:       "omitted namespace child",
-			toolChoice: map[string]any{"type": "function", "name": "spawn_agent"},
+			name:       "unmapped namespace child",
+			toolChoice: map[string]any{"type": "function", "name": "missing", "namespace": "multi_agent_v1"},
+		},
+		{
+			name:       "namespace child resolves to flattened name",
+			toolChoice: map[string]any{"type": "function", "name": "spawn_agent", "namespace": "multi_agent_v1"},
+			wantChoice: map[string]any{"type": "function", "function": map[string]any{"name": "multi_agent_v1__spawn_agent"}},
 		},
 		{
 			name:       "retained function",
 			toolChoice: map[string]any{"type": "function", "name": "exec_command"},
-			wantChoice: true,
+			wantChoice: map[string]any{"type": "function", "function": map[string]any{"name": "exec_command"}},
 		},
 	}
 
@@ -701,12 +724,15 @@ func TestConvertResponsesRequestToChat_DropsChoiceForOmittedNamespaceChild(t *te
 
 			chatReq, err := ConvertResponsesRequestToChat(req)
 			require.NoError(t, err)
-			require.Len(t, chatReq.Tools, 1)
+			require.Len(t, chatReq.Tools, 2)
 
 			function, ok := chatReq.Tools[0]["function"].(map[string]any)
 			require.True(t, ok)
-			require.Equal(t, "exec_command", function["name"], "Tools[0] = %#v, want exec_command function", chatReq.Tools[0])
-			require.Equal(t, tt.wantChoice, chatReq.ToolChoice != nil, "ToolChoice = %#v, want present %v", chatReq.ToolChoice, tt.wantChoice)
+			require.Equal(t, "multi_agent_v1__spawn_agent", function["name"], "Tools[0] = %#v, want flattened spawn_agent", chatReq.Tools[0])
+			function, ok = chatReq.Tools[1]["function"].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, "exec_command", function["name"], "Tools[1] = %#v, want exec_command function", chatReq.Tools[1])
+			require.Equal(t, tt.wantChoice, chatReq.ToolChoice)
 			require.NotNil(t, chatReq.ParallelToolCalls)
 			require.True(t, *chatReq.ParallelToolCalls)
 		})
@@ -814,6 +840,89 @@ func TestConvertResponsesRequestToChat_DropsReasoningWithoutToolCall(t *testing.
 	require.Equal(t, "assistant", chatReq.Messages[1].Role, "Messages = %#v, want [user, assistant]", chatReq.Messages)
 	got := chatReq.Messages[1].ExtraFields.Lookup("reasoning_content")
 	require.Nil(t, got)
+}
+
+// A provider that wants every turn's reasoning back opts in with
+// ReplayOrdinaryTurnReasoning: each reasoning item then stays on the assistant
+// turn it precedes, tool call or not, and never moves to another turn.
+func TestConvertResponsesRequestToChat_ReplayOrdinaryTurnReasoning(t *testing.T) {
+	reasoningOf := func(t *testing.T, msg core.Message) string {
+		t.Helper()
+		raw := msg.ExtraFields.Lookup("reasoning_content")
+		if raw == nil {
+			return ""
+		}
+		var reasoning string
+		require.NoError(t, json.Unmarshal(raw, &reasoning))
+		return reasoning
+	}
+	tests := []struct {
+		name  string
+		input string
+		// want is the reasoning_content of each converted message, "" for none.
+		want []string
+	}{
+		{
+			name: "ordinary turn keeps its reasoning",
+			input: `[
+				{"type":"message","role":"user","content":"hello"},
+				{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"first thoughts"}]},
+				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi there"}]},
+				{"type":"message","role":"user","content":"again"}
+			]`,
+			want: []string{"", "first thoughts", ""},
+		},
+		{
+			name: "each turn keeps its own reasoning",
+			input: `[
+				{"type":"message","role":"user","content":"hello"},
+				{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"first thoughts"}]},
+				{"type":"message","role":"assistant","content":"hi there"},
+				{"type":"message","role":"user","content":"again"},
+				{"type":"message","role":"assistant","content":"no thoughts here"},
+				{"type":"message","role":"user","content":"weather?"},
+				{"type":"reasoning","id":"rs_2","summary":[],"content":[{"type":"reasoning_text","text":"need the tool"}]},
+				{"type":"function_call","call_id":"call_1","name":"lookup_weather","arguments":"{}"},
+				{"type":"function_call_output","call_id":"call_1","output":"sunny"},
+				{"type":"reasoning","id":"rs_3","summary":[],"content":[{"type":"reasoning_text","text":"last thoughts"}]},
+				{"type":"message","role":"assistant","content":"It is sunny."}
+			]`,
+			want: []string{"", "first thoughts", "", "", "", "need the tool", "", "last thoughts"},
+		},
+		{
+			name: "reasoning without an assistant turn is dropped",
+			input: `[
+				{"type":"message","role":"user","content":"hello"},
+				{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"orphan"}]},
+				{"type":"message","role":"user","content":"again"},
+				{"type":"message","role":"assistant","content":"hi there"}
+			]`,
+			want: []string{"", "", ""},
+		},
+		{
+			name: "encrypted-only reasoning adds nothing",
+			input: `[
+				{"type":"message","role":"user","content":"hello"},
+				{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},
+				{"type":"message","role":"assistant","content":"hi there"}
+			]`,
+			want: []string{"", ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var req core.ResponsesRequest
+			require.NoError(t, json.Unmarshal([]byte(`{"model":"test-model","input":`+tt.input+`}`), &req))
+
+			chatReq, err := ConvertResponsesRequestToChat(&req, ReplayOrdinaryTurnReasoning())
+			require.NoError(t, err)
+			got := make([]string, 0, len(chatReq.Messages))
+			for _, msg := range chatReq.Messages {
+				got = append(got, reasoningOf(t, msg))
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // DeepSeek requires reasoning_content to be replayed on the assistant message
@@ -1563,6 +1672,12 @@ func TestConvertResponsesRequestToChat_RejectsEmptyAllowedTools(t *testing.T) {
 			"type":  "allowed_tools",
 			"mode":  "required",
 			"tools": []any{map[string]any{"type": "function", "name": "tool_a"}},
+		}},
+		{name: "chat shape, only hosted tools declared", tools: []map[string]any{hostedTool}, choice: map[string]any{
+			"type": "allowed_tools",
+			"allowed_tools": map[string]any{"tools": []any{
+				map[string]any{"type": "function", "function": map[string]any{"name": "tool_a"}},
+			}},
 		}},
 	}
 	for _, tt := range tests {
