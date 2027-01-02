@@ -85,10 +85,12 @@ try {
     $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     try {
         $userPath = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $entries = $userPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) }
-        if ($entries -notcontains $installDir) {
+        $kind = if ($envKey.GetValueNames() -contains 'Path') { $envKey.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+        # Compare against what Windows resolves: %VAR% only expands in a
+        # REG_EXPAND_SZ value, and one variable may hold several directories.
+        $resolved = if ($kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) { [Environment]::ExpandEnvironmentVariables($userPath) } else { $userPath }
+        if (($resolved -split ';') -notcontains $installDir) {
             $newPath = if ([string]::IsNullOrEmpty($userPath)) { $installDir } else { "$userPath;$installDir" }
-            $kind = if ($envKey.GetValueNames() -contains 'Path') { $envKey.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
             $envKey.SetValue('Path', $newPath, $kind)
 
             # SetEnvironmentVariable used to announce the change; do the same so
