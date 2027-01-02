@@ -48,6 +48,11 @@ $baseUrl = "https://github.com/$Repo/releases/download/$tag"
 
 $tmpDir = Join-Path ([IO.Path]::GetTempPath()) "gomodel-install-$([IO.Path]::GetRandomFileName())"
 New-Item -ItemType Directory -Path $tmpDir | Out-Null
+# Windows PowerShell 5.1 redraws the Invoke-WebRequest progress bar for every
+# chunk it receives, which makes the download about ten times slower. `irm | iex`
+# runs this script in the caller's session, so the old value is put back below.
+$savedProgressPreference = $ProgressPreference
+$ProgressPreference = 'SilentlyContinue'
 try {
     Write-Host "Downloading $Binary $tag (windows/$arch)..."
     Invoke-WebRequest -Uri "$baseUrl/$archive" -OutFile (Join-Path $tmpDir $archive)
@@ -73,11 +78,36 @@ try {
     Write-Host ''
     Write-Host "Installed $Binary $tag to $installDir\$Binary.exe"
 
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (($userPath -split ';') -notcontains $installDir) {
-        $newPath = if ([string]::IsNullOrEmpty($userPath)) { $installDir } else { "$userPath;$installDir" }
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-        Write-Host "Added $installDir to your user PATH - restart your terminal to pick it up."
+    # Edit the raw registry value. [Environment]::GetEnvironmentVariable returns
+    # the user Path with every %VAR% expanded, and SetEnvironmentVariable writes
+    # it back as REG_SZ, which would hard-code entries such as
+    # %USERPROFILE%\AppData\Local\Microsoft\WindowsApps.
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        $userPath = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $entries = $userPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) }
+        if ($entries -notcontains $installDir) {
+            $newPath = if ([string]::IsNullOrEmpty($userPath)) { $installDir } else { "$userPath;$installDir" }
+            $kind = if ($envKey.GetValueNames() -contains 'Path') { $envKey.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            $envKey.SetValue('Path', $newPath, $kind)
+
+            # SetEnvironmentVariable used to announce the change; do the same so
+            # terminals started from Explorer see the new PATH.
+            if (-not ('GoModelInstall.NativeMethods' -as [type])) {
+                Add-Type -Namespace GoModelInstall -Name NativeMethods -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+'@
+            }
+            $result = [UIntPtr]::Zero
+            # HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG, 5 s timeout.
+            [GoModelInstall.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null
+
+            Write-Host "Added $installDir to your user PATH - restart your terminal to pick it up."
+        }
+    }
+    finally {
+        $envKey.Close()
     }
 
     Write-Host ''
@@ -88,5 +118,6 @@ try {
     Write-Host 'Docs: https://gomodel.enterpilot.io'
 }
 finally {
+    $ProgressPreference = $savedProgressPreference
     Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
 }
