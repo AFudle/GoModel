@@ -72,6 +72,11 @@ try {
 
     $installDir = $env:GOMODEL_INSTALL_DIR
     if (-not $installDir) { $installDir = Join-Path $env:LOCALAPPDATA 'Programs\gomodel' }
+    # The PATH entry is stored as REG_EXPAND_SZ, where %VAR% text would point
+    # somewhere other than the directory created here.
+    if ([Environment]::ExpandEnvironmentVariables($installDir) -ne $installDir) {
+        throw "GOMODEL_INSTALL_DIR contains an unexpanded variable: $installDir"
+    }
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
     Copy-Item (Join-Path $tmpDir "$Binary.exe") (Join-Path $installDir "$Binary.exe") -Force
 
